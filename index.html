@@ -830,6 +830,7 @@
         </div>
         <div class="actions">
           <button class="btn" id="btnRDViewFinalizados">📦 Finalizados</button>
+          <button class="btn" id="btnRetManualDash" title="Solicitar retirada dos originais por e-mail de um processo que não está no painel">📦 Retirar por e-mail</button>
           <button class="btn btn-gold" id="btnRDNewFromDashboard">+ Novo processo</button>
         </div>
       </div>
@@ -845,6 +846,7 @@
         </div>
         <div class="actions">
           <button class="btn" id="btnRDGerarDonizete">📋 Gerar retiradas Donizete</button>
+          <button class="btn" id="btnRetManualProc" title="Solicitar retirada dos originais por e-mail de um processo que não está no painel">📦 Retirar por e-mail</button>
           <button class="btn btn-gold" id="btnRDNewProcess">+ Novo processo</button>
         </div>
       </div>
@@ -5842,6 +5844,7 @@ async function retEnviar(){
   RET.busy = false; retRender();
 }
 document.getElementById('btnRetManual').addEventListener('click', retAbrirManual);
+['btnRetManualDash','btnRetManualProc'].forEach(id=>{ const el=document.getElementById(id); if(el) el.addEventListener('click', retAbrirManual); });
 document.getElementById('btnRetFechar').addEventListener('click',()=>{ retOverlay.classList.remove('show'); RET=null; document.getElementById('retBody').innerHTML=''; });
 document.getElementById('btnRetProcess').addEventListener('click',()=>{ const id=document.getElementById('p_id').value; if(!id) return; processOverlay.classList.remove('show'); retAbrir(id); });
 
