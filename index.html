@@ -3388,6 +3388,8 @@ function renderRDImportar(){
     fr.onload = ()=>{
       let data;
       try{ data = JSON.parse(fr.result); }catch(err){ toast('Arquivo de backup inválido.'); return; }
+      if(data && !Array.isArray(data.processos) && data.retirada && typeof data.retirada==='object') data = data.retirada;   // aceita também o backup geral do app
+      if(!data || !Array.isArray(data.processos)){ toast('Esse arquivo não tem processos de Retirada Documental.'); return; }
       const merge = confirm('OK = mesclar com os dados atuais. Cancelar = substituir tudo pelo backup.');
       if(!merge) state.retirada.processos = Array.isArray(data.processos) ? data.processos : [];
       else{
