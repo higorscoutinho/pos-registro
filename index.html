@@ -3567,67 +3567,96 @@ function autoBackupFileName(){
   const pad = n=>String(n).padStart(2,'0');
   return `backup-pos-registro-${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}.json`;
 }
+let autoBackupUltimo = 0;
 async function writeAutoBackup(){
-  if(!autoBackupDirHandle) return;
+  /* Devolve {ok:true,nome} ou {ok:false,erro}. Nunca falha em silêncio. */
+  if(!autoBackupDirHandle) return {ok:false, erro:'nenhuma pasta escolhida'};
   try{
-    const perm = await autoBackupDirHandle.queryPermission({mode:'readwrite'});
-    if(perm !== 'granted') return; // precisa de um clique novo pra reautorizar (ver botão)
-    const fileHandle = await autoBackupDirHandle.getFileHandle(autoBackupFileName(), {create:true});
+    let perm = await autoBackupDirHandle.queryPermission({mode:'readwrite'});
+    if(perm !== 'granted'){
+      setAutoBackupStatus('🛡 Backup automático pausado — clique em "Backup automático" pra retomar', '#FCA5A5');
+      return {ok:false, erro:'sem permissão na pasta (clique no botão pra autorizar de novo)'};
+    }
+    const nome = autoBackupFileName();
+    const fileHandle = await autoBackupDirHandle.getFileHandle(nome, {create:true});
     const writable = await fileHandle.createWritable();
     await writable.write(JSON.stringify(state, null, 2));
     await writable.close();
+    autoBackupUltimo = Date.now();
     const time = new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});
-    setAutoBackupStatus(`🛡 Backup automático salvo às ${time}`, '#4ADE80');
+    setAutoBackupStatus(`🛡 Backup automático salvo às ${time} (${autoBackupDirHandle.name||'pasta'})`, '#4ADE80');
+    return {ok:true, nome};
   }catch(e){
-    setAutoBackupStatus('🛡 Backup automático pausado — clique em "Backup automático" pra retomar', '#FCA5A5');
+    const msg = (e && (e.name+': '+e.message)) || String(e);
+    setAutoBackupStatus('🛡 Backup automático com erro — clique em "Backup automático" (Shift+clique troca a pasta)', '#FCA5A5');
+    return {ok:false, erro:msg};
   }
 }
 function startAutoBackupTimer(){
   if(autoBackupTimer) clearInterval(autoBackupTimer);
   autoBackupTimer = setInterval(writeAutoBackup, AUTO_BACKUP_INTERVAL_MS);
 }
+/* Abas em segundo plano têm o relógio freado pelo navegador: ao voltar pra aba, salva se já passou o intervalo. */
+document.addEventListener('visibilitychange', ()=>{
+  if(!document.hidden && autoBackupDirHandle && Date.now()-autoBackupUltimo > AUTO_BACKUP_INTERVAL_MS) writeAutoBackup();
+});
 async function initAutoBackup(){
   const btn = document.getElementById('btnAutoBackup');
   if(!autoBackupSupported()){
-    if(btn) btn.style.display = 'none'; // Firefox/Safari não suportam — some o botão
+    if(btn){ btn.title = 'Seu navegador não cria backup automático em pasta (use Chrome/Edge no computador). Clique para baixar um backup agora.'; }
     return;
   }
   const handle = await idbGetHandle();
   if(!handle) return; // ainda não configurado
   autoBackupDirHandle = handle;
-  const perm = await handle.queryPermission({mode:'readwrite'});
-  if(perm === 'granted'){
-    startAutoBackupTimer();
-    writeAutoBackup();
-  } else {
-    setAutoBackupStatus('🛡 Backup automático pausado — clique em "Backup automático" pra retomar', '#FCA5A5');
-  }
+  try{
+    const perm = await handle.queryPermission({mode:'readwrite'});
+    if(perm === 'granted'){
+      startAutoBackupTimer();
+      writeAutoBackup();
+      return;
+    }
+  }catch(e){}
+  setAutoBackupStatus('🛡 Backup automático pausado — clique em "Backup automático" pra retomar', '#FCA5A5');
 }
-document.getElementById('btnAutoBackup').addEventListener('click', async ()=>{
+async function autoBackupEscolherPasta(){
+  const dirHandle = await window.showDirectoryPicker({mode:'readwrite', id:'prAutoBackup'});
+  await idbSetHandle(dirHandle);
+  autoBackupDirHandle = dirHandle;
+  startAutoBackupTimer();
+  return writeAutoBackup();
+}
+document.getElementById('btnAutoBackup').addEventListener('click', async (ev)=>{
   if(!autoBackupSupported()){
-    toast('Esse recurso funciona só no Chrome ou Edge, no computador');
+    /* Firefox/Safari/celular: não dá pra escrever em pasta — baixa um backup agora */
+    document.getElementById('btnBackup').click();
+    toast('Este navegador não tem backup automático em pasta — baixei um backup agora. Para o automático, use Chrome ou Edge no computador.');
     return;
   }
+  const trocar = ev.shiftKey;
   try{
-    if(autoBackupDirHandle){
-      // já tem pasta escolhida antes — esse clique serve só pra reautorizar a escrita
-      const perm = await autoBackupDirHandle.requestPermission({mode:'readwrite'});
+    let r;
+    if(autoBackupDirHandle && !trocar){
+      /* já existe pasta: reautoriza se preciso e salva um backup agora */
+      let perm = await autoBackupDirHandle.queryPermission({mode:'readwrite'});
+      if(perm !== 'granted') perm = await autoBackupDirHandle.requestPermission({mode:'readwrite'});
       if(perm === 'granted'){
         startAutoBackupTimer();
-        await writeAutoBackup();
-        toast('Backup automático retomado');
-        return;
+        r = await writeAutoBackup();
+        if(r.ok){ toast('Backup salvo agora: '+r.nome+' · automático a cada 30 min (Shift+clique no botão troca a pasta)'); return; }
       }
+      /* pasta antiga não serve mais (apagada/sem permissão): pede uma nova — o clique ainda vale */
+      toast('A pasta anterior não está acessível. Escolha uma pasta para os backups.');
     }
-    const dirHandle = await window.showDirectoryPicker({mode:'readwrite'});
-    await idbSetHandle(dirHandle);
-    autoBackupDirHandle = dirHandle;
-    startAutoBackupTimer();
-    await writeAutoBackup();
-    toast('Backup automático configurado — vai criar um arquivo novo nessa pasta a cada 30 min');
+    r = await autoBackupEscolherPasta();
+    if(r.ok) toast('Backup automático configurado! Primeiro arquivo salvo: '+r.nome+' · repete a cada 30 min');
+    else toast('Escolheu a pasta, mas não consegui gravar: '+r.erro);
   }catch(e){
     if(e && e.name === 'AbortError') return; // cancelou o seletor de pasta
-    toast('Não consegui configurar o backup automático');
+    const msg = (e && (e.name+': '+e.message)) || String(e);
+    if(/system|sistema|Desktop|Documents|Downloads/i.test(msg) || (e && e.name==='SecurityError'))
+      toast('O navegador não aceitou essa pasta ('+msg+'). Crie uma pasta nova, tipo "Backups Pos Registro", dentro de Documentos e escolha ela — não escolha Documentos, Downloads ou Área de Trabalho direto.');
+    else toast('Não consegui configurar o backup automático: '+msg);
   }
 });
 
