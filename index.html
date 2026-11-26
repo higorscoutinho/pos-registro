@@ -880,7 +880,10 @@
           <button class="btn btn-gold" id="btnSxGerar">Gerar documentos</button>
         </div>
         <label style="display:flex;gap:8px;align-items:center;margin-top:12px;font-size:13px;"><input type="checkbox" id="sx_dare" checked style="width:auto;"> Em DI, também gerar a DARE do ICMS (preenche vencimento e pagamento com a data de hoje no Sicoex)</label>
+        <label style="display:flex;gap:8px;align-items:center;margin-top:8px;font-size:13px;"><input type="checkbox" id="sx_icms" checked style="width:auto;"> Em DUIMP, depois dos documentos, conferir o ICMS na SEFAZ-SP (compara com o nosso cálculo; você decide gerar o DARE)</label>
+        <div style="margin-top:8px;"><button class="btn btn-ghost" id="btnSxIcms" type="button">🧾 Só conferir ICMS (SEFAZ) deste processo</button></div>
         <div id="sxMsg" style="margin-top:14px;font-size:13.5px;line-height:1.6;white-space:pre-wrap;"></div>
+        <div id="sxIcms" style="display:none;"></div>
       </div>
     </section>
 
@@ -5906,6 +5909,11 @@ async function sxGerar(){
       } else obsTxt = '\n📝 '+rotulo+' '+d.numero+' (o processo '+ref+' não está no quadro, então não escrevi nas observações).';
     }
     sxMsg('✅ '+d.tipo+' '+ref+(cli?' — '+cli:'')+': '+salvos.length+' arquivo(s) salvos em "'+pasta.name+'":\n• '+salvos.join('\n• ')+obsTxt+(d.avisos&&d.avisos.length?'\n\n⚠ Avisos:\n• '+d.avisos.join('\n• '):''));
+    if(d.tipo==='DUIMP' && document.getElementById('sx_icms').checked){
+      const draft = (d.arquivos||[]).find(a=>/^DRAFT CALCULOS ITENS/i.test(a.nome));
+      let buf = null; if(draft){ const bin = atob(draft.b64), u = new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i); buf = u.buffer; }
+      sxiIniciar(pasta, ref, buf, d.numero||'');
+    } else { SXI = null; sxiRender(); }
   }catch(e){
     if(e && /pasta|picker|activation|Security/i.test(String(e.name)+String(e.message))) SX_FORCA = true;
     sxMsg('⚠ '+(e && e.name==='AbortError' ? 'Demorou demais ou foi cancelado (3 min). Tente de novo.' : (e && e.message ? e.message : e)));
@@ -5916,6 +5924,179 @@ document.getElementById('btnSxProcess').addEventListener('click',()=>{
   const id=document.getElementById('p_id').value; if(!id) return;
   const p=state.processes.find(x=>x.id===id); const c=p?clientById(p.clienteId):null;
   processOverlay.classList.remove('show'); sxAbrir(p?String(p.codigo):'', c?c.nome:'');
+});
+
+
+/* ============ ICMS DA DUIMP NA SEFAZ-SP (conferir, comparar com o nosso cálculo e gerar o DARE) ============ */
+let SXI = null;   // {ref, pasta, extrato, nossos, sefaz, busy, msg}
+const SXI_TOL = 3; // R$ de diferença aceitável
+const sxiBR = n => 'R$ '+(Math.round(n*100)/100).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
+const sxiNum = s => { const n = parseFloat(String(s||'').replace(/[^\d,\-]/g,'').replace(',','.')); return isNaN(n)?0:n; };
+async function sxiFatDir(pasta){
+  for await (const [n,h] of pasta.entries()){ if(h.kind==='directory' && /^faturamento$/i.test(n.trim())) return h; }
+  return await pasta.getDirectoryHandle('FATURAMENTO', {create:true});
+}
+async function sxiLerExtrato(pasta){
+  let melhor = null;
+  for await (const [n,h] of pasta.entries()){
+    if(h.kind!=='file' || !/\.pdf$/i.test(n) || !/extrato/i.test(n) || !/duimp/i.test(n)) continue;
+    const f = await h.getFile(); if(!melhor || f.lastModified>melhor.f.lastModified) melhor = {n, h, f};
+  }
+  if(!melhor) return null;
+  const t = String(await retPdfTexto(await melhor.f.arrayBuffer())).replace(/\s+/g,' ');
+  const g = (re,i)=>{ const m = t.match(re); return m ? m[i||1] : ''; };
+  const cnpj = g(/CNPJ\s+do\s+importador\s*:?\s*(\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2})/i) || (typeof fatAcharCnpj==='function' ? fatAcharCnpj(t) : '');
+  return {arquivo:melhor.n,
+    duimp: g(/Extrato\s+da\s+Duimp\s+(\d{2}BR\d{10}-\d)/i),
+    cnpj, regime: g(/REG\.?\s*TRIB\.?\s*ICMS[\s.]*:\s*(.+?)\s+TOTAL\s+ICMS/i).trim(),
+    totalIcms: sxiNum(g(/TOTAL\s+ICMS[\s.]*:\s*R\$\s*([\d.]+,\d{2})/i)),
+    exonerado: sxiNum(g(/ICMS\s+EXONERADO[\s.]*:\s*R\$\s*([\d.]+,\d{2})/i)),
+    nref: g(/N\/REF[\s.]*:\s*(\S+)/i)};
+}
+function sxiLerDraft(buf){
+  try{
+    const wb = XLSX.read(buf, {type:'array'});
+    const ws = wb.Sheets['Itens'] || wb.Sheets[wb.SheetNames[wb.SheetNames.length>1?1:0]];
+    const rows = XLSX.utils.sheet_to_json(ws, {header:1, raw:true, defval:null});
+    const h = (rows[0]||[]).map(x=>String(x||'').trim());
+    const ix = n => h.indexOf(n); const c = {ncm:ix('NCM'), va:ix('VL ADUANEIRO TOTAL'), al:ix('% ICMS'), rec:ix('ICMS RECOLHIDO'), exo:ix('ICMS EXONERADO'), den:ix('DENOMINAÇÃO')};
+    if(c.ncm<0||c.va<0||c.rec<0||c.exo<0) return null;
+    return rows.slice(1).filter(r=>r[0]).map(r=>({ncm:String(r[c.ncm]||'').replace(/\D/g,''), va:Number(r[c.va])||0, aliq:Number(r[c.al])||0, icms:(Number(r[c.rec])||0)+(Number(r[c.exo])||0), den:String(r[c.den]||'').slice(0,60)}));
+  }catch(e){ return null; }
+}
+function sxiComparar(sefItens, nossos){
+  if(!nossos) return null;
+  const usados = new Set(), dif = [];
+  for(const s of sefItens){
+    let cand = nossos.map((d,i)=>({d,i})).filter(x=>!usados.has(x.i) && x.d.ncm===String(s.ncm).replace(/\D/g,'') && Math.abs(x.d.va-s.va)<0.02);
+    if(!cand.length){ dif.push({item:s.item, ncm:s.ncm, semPar:true, aliqS:s.aliq, icmsS:s.est}); continue; }
+    cand.sort((a,b)=>Math.abs(a.d.icms-s.est)-Math.abs(b.d.icms-s.est)); const m = cand[0]; usados.add(m.i);
+    if(Math.abs(m.d.icms-s.est)>0.05 || m.d.aliq!==s.aliq) dif.push({item:s.item, ncm:s.ncm, den:m.d.den, aliqS:s.aliq, aliqN:m.d.aliq, icmsS:s.est, icmsN:m.d.icms, va:s.va});
+  }
+  return dif;
+}
+function sxiRender(){
+  const box = document.getElementById('sxIcms'); if(!SXI){ box.style.display='none'; box.innerHTML=''; return; }
+  box.style.display = '';
+  const X = SXI, e = X.extrato, s = X.sefaz;
+  let h = '<div style="border-top:1px solid var(--line,#2a3550);margin-top:16px;padding-top:14px;"></div><h3 style="margin:14px 0 6px;font-size:15px;">🧾 ICMS da DUIMP na SEFAZ-SP</h3>';
+  h += '<div style="font-size:13px;line-height:1.6;">'+esc(X.status||'')+'</div>';
+  if(e && s){
+    const integral = /RECOLHIMENTO\s+INTEGRAL/i.test(e.regime);
+    const nosso = integral ? e.totalIcms : (e.totalIcms + e.exonerado);
+    const diff = Math.round((s.icmsCalculado - nosso)*100)/100;
+    const dentro = Math.abs(diff) <= SXI_TOL;
+    h += '<table style="font-size:13px;margin:8px 0;border-collapse:collapse;">'
+      +'<tr><td style="padding:2px 14px 2px 0;opacity:.7;">DUIMP</td><td>'+esc(e.duimp)+' · CNPJ '+esc(e.cnpj)+'</td></tr>'
+      +'<tr><td style="padding:2px 14px 2px 0;opacity:.7;">Regime (extrato)</td><td><b>'+esc(e.regime||'?')+'</b>'+(integral?'':' — exonerado '+sxiBR(e.exonerado))+'</td></tr>'
+      +'<tr><td style="padding:2px 14px 2px 0;opacity:.7;">Nosso valor'+(integral?'':' (devido total)')+'</td><td><b>'+sxiBR(nosso)+'</b></td></tr>'
+      +'<tr><td style="padding:2px 14px 2px 0;opacity:.7;">Valor da SEFAZ</td><td><b>'+sxiBR(s.icmsCalculado)+'</b></td></tr>'
+      +'<tr><td style="padding:2px 14px 2px 0;opacity:.7;">Diferença</td><td><b style="color:'+(dentro?'#4ADE80':'#F59E0B')+'">'+(diff===0?'nenhuma':(diff<0?'SEFAZ '+sxiBR(-diff)+' ABAIXO do nosso':'SEFAZ '+sxiBR(diff)+' ACIMA do nosso'))+'</b></td></tr></table>';
+    if(!s.semDeclaracao) h += '<div style="font-size:13px;margin:6px 0;">ℹ️ Esta DUIMP <b>já tem declaração</b> na SEFAZ: '+esc(s.situacao||'?')+' · declarado '+sxiBR(s.declarado)+' · recolhido/compensado '+sxiBR(s.recolhidoCompensado)+'.</div>';
+    if(X.dif && X.dif.length){
+      h += '<div style="font-size:13px;margin:8px 0 4px;"><b>Item(ns) diferente(s) da nossa planilha de draft:</b></div><div class="table-wrap"><table style="font-size:12.5px;"><thead><tr><th>Item</th><th>NCM</th><th>Alíq. SEFAZ</th><th>Alíq. nossa</th><th>ICMS SEFAZ</th><th>ICMS nosso</th><th>Dif.</th></tr></thead><tbody>'
+        + X.dif.map(d=>d.semPar ? '<tr><td>'+esc(d.item)+'</td><td>'+esc(d.ncm)+'</td><td>'+d.aliqS+'%</td><td colspan="3">sem item igual no draft</td><td></td></tr>'
+          : '<tr><td>'+esc(d.item)+'</td><td>'+esc(d.ncm)+'</td><td>'+d.aliqS+'%</td><td>'+d.aliqN+'%</td><td>'+sxiBR(d.icmsS)+'</td><td>'+sxiBR(d.icmsN)+'</td><td><b>'+sxiBR(d.icmsS-d.icmsN)+'</b></td></tr>').join('')
+        + '</tbody></table></div>';
+    } else if(X.dif) h += '<div style="font-size:13px;margin:6px 0;color:#4ADE80;">✓ Todos os itens batem com o draft de cálculos.</div>';
+    else h += '<div style="font-size:12.5px;opacity:.75;margin:6px 0;">(Não consegui ler o DRAFT CALCULOS ITENS.xlsx para comparar item a item.)</div>';
+    h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">';
+    const podeGerar = integral && s.semDeclaracao && !X.busy;
+    if(integral && s.semDeclaracao){
+      h += '<button class="btn '+(dentro?'btn-gold':'')+'" data-sxi="gerar" '+(X.busy?'disabled':'')+'>'+(dentro?'✅ Gerar DARE ('+sxiBR(s.icmsCalculado)+')':'Pagar o valor da SEFAZ ('+sxiBR(s.icmsCalculado)+')')+'</button>';
+      if(!dentro) h += '<button class="btn" disabled title="Ainda não automatizado: para o nosso valor, edite a alíquota do item no site da SEFAZ.">Nosso valor ('+sxiBR(nosso)+') — ainda manual</button>';
+    } else if(integral && !s.semDeclaracao && s.declarado>0 && (s.declarado-s.recolhidoCompensado)>0.005){
+      h += '<button class="btn btn-gold" data-sxi="dare" '+(X.busy?'disabled':'')+'>Emitir só o DARE ('+sxiBR(s.declarado-s.recolhidoCompensado)+')</button>';
+    } else if(!integral){
+      h += '<div style="font-size:13px;color:#F59E0B;">⚠ Regime especial: eu <b>não gero automático</b> ainda. Confira os valores acima e faça a declaração no site.</div>';
+    }
+    h += '<button class="btn btn-ghost" data-sxi="reconsultar" '+(X.busy?'disabled':'')+'>🔄 Consultar de novo</button></div>';
+  } else if(!X.busy) {
+    h += '<div style="display:flex;gap:8px;margin-top:8px;"><button class="btn btn-ghost" data-sxi="reconsultar">🔄 Tentar de novo</button></div>';
+  }
+  if(X.msg) h += '<div style="margin-top:10px;font-size:13.5px;line-height:1.6;white-space:pre-wrap;">'+esc(X.msg)+'</div>';
+  box.innerHTML = h;
+}
+async function sxiApi(body, ms){
+  const ac = new AbortController(); const to = setTimeout(()=>ac.abort(), ms||290000);
+  try{
+    const r = await fetch(API_URL, {method:'POST', signal:ac.signal, headers:{'Content-Type':'text/plain;charset=utf-8'}, body: JSON.stringify(Object.assign({action:'sefazIcms'}, body))});
+    const d = await r.json();
+    if(d && d.ok && !(parseInt(d.versao,10)>=14)) return {ok:false, error:'O Apps Script está desatualizado. Cole o Code.gs novo e faça Implantar → Gerenciar implantações → lápis → Nova versão.'};
+    return d;
+  }catch(e){ return {ok:false, error: e && e.name==='AbortError' ? 'Demorou demais (a SEFAZ está lenta). Tente de novo.' : (e.message||String(e))}; }
+  finally{ clearTimeout(to); }
+}
+async function sxiConsultar(){
+  const X = SXI; X.busy = true; X.msg = ''; X.status = 'Consultando a SEFAZ… ela é lenta e pode dar timeout; o app insiste por até ~4 minutos. Não feche esta tela.'; sxiRender();
+  const e = X.extrato;
+  const d = await sxiApi({acao:'consulta', duimp:e.duimp, cnpj:e.cnpj});
+  X.busy = false;
+  if(!d.ok){ X.sefaz = null; X.status = ''; X.msg = '⚠ '+(d.error||'Não consegui consultar a SEFAZ.'); sxiRender(); return; }
+  X.sefaz = d.sefaz; X.status = 'Consulta feita em '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})+' ('+(d.sefaz.tentativas||1)+' tentativa(s)).';
+  X.dif = sxiComparar(d.sefaz.itens||[], X.nossos);
+  sxiRender();
+}
+async function sxiIniciar(pasta, ref, draftBuf, duimpFallback){
+  SXI = {ref, pasta, extrato:null, nossos:null, sefaz:null, busy:true, status:'Lendo o extrato da DUIMP na pasta do processo…', msg:''}; sxiRender();
+  try{
+    const e = await sxiLerExtrato(pasta);
+    if(!e){ SXI.busy=false; SXI.status=''; SXI.msg='⚠ Não achei o PDF "Extrato-DUIMP…" na pasta do processo. Coloque o extrato da DUIMP na pasta e clique em "Conferir ICMS (SEFAZ)".'; sxiRender(); return; }
+    if(!e.duimp && duimpFallback) e.duimp = duimpFallback;
+    if(!e.duimp || !e.cnpj || !e.totalIcms){ SXI.busy=false; SXI.status=''; SXI.msg='⚠ Não consegui ler no extrato ('+e.arquivo+'): '+[!e.duimp&&'nº da DUIMP',!e.cnpj&&'CNPJ do importador',!e.totalIcms&&'TOTAL ICMS'].filter(Boolean).join(', ')+'.'; sxiRender(); return; }
+    SXI.extrato = e;
+    if(!draftBuf){ try{ for await (const [n,h] of pasta.entries()){ if(h.kind==='file' && /^DRAFT CALCULOS ITENS\.xlsx$/i.test(n)) draftBuf = await (await h.getFile()).arrayBuffer(); } }catch(x){} }
+    SXI.nossos = draftBuf ? sxiLerDraft(draftBuf) : null;
+    await sxiConsultar();
+  }catch(err){ SXI.busy=false; SXI.msg='⚠ '+(err.message||err); sxiRender(); }
+}
+async function sxiGerar(modo){
+  const X = SXI, e = X.extrato, s = X.sefaz; if(!X || !s) return;
+  const valor = modo==='dare' ? Math.round((s.declarado-s.recolhidoCompensado)*100)/100 : s.icmsCalculado;
+  const nosso = /RECOLHIMENTO\s+INTEGRAL/i.test(e.regime) ? e.totalIcms : e.totalIcms+e.exonerado;
+  const dif = Math.round((s.icmsCalculado-nosso)*100)/100;
+  const txt = (modo==='dare' ? 'Emitir o DARE de ' : 'DECLARAR o ICMS na SEFAZ e emitir o DARE de ')+sxiBR(valor)+'?\n\nDUIMP '+e.duimp+' — processo '+X.ref
+    +(Math.abs(dif)>SXI_TOL ? '\n\n⚠ Atenção: este valor é '+sxiBR(Math.abs(dif))+(dif<0?' MENOR':' MAIOR')+' que o nosso cálculo ('+sxiBR(nosso)+').':'')
+    +'\n\nIsso grava a declaração de ICMS na SEFAZ. O app gera o DARE, mas não paga.';
+  if(!confirm(txt)) return;
+  X.busy = true; X.msg = ''; sxiRender();
+  try{
+    if(modo!=='dare'){
+      X.status = '1/2 Declarando e enviando na SEFAZ… (pode levar vários minutos, a SEFAZ é lenta)'; sxiRender();
+      const d1 = await sxiApi({acao:'declarar', duimp:e.duimp, cnpj:e.cnpj, valorConfirmado:valor});
+      if(!d1.ok){ X.busy=false; X.status=''; X.msg='⚠ '+(d1.error||'Falha ao declarar.')+'\n\nConfira no site da SEFAZ antes de tentar de novo.'; sxiRender(); return; }
+    }
+    X.status = (modo==='dare'?'':'2/2 ')+'Emitindo o DARE…'; sxiRender();
+    const d2 = await sxiApi({acao:'dare', duimp:e.duimp, cnpj:e.cnpj, ref:X.ref, valorConfirmado:valor, observacoes:'SVS '+X.ref+' // DUIMP '+e.duimp});
+    if(!d2.ok){ X.busy=false; X.status=''; X.msg='⚠ '+(modo==='dare'?'':'A declaração FOI enviada na SEFAZ, mas ')+'o DARE não saiu: '+(d2.error||'')+'\n\nUse o botão "Emitir só o DARE" ou emita pelo site.'; await sxiConsultar(); X.msg='⚠ '+(modo==='dare'?'':'A declaração FOI enviada, mas ')+'o DARE não saiu: '+(d2.error||''); sxiRender(); return; }
+    let salvo = '';
+    try{ const fat = await sxiFatDir(X.pasta); const nome = 'DARE ICMS - BOLETO - '+X.ref.replace(/[\\\/:*?"<>|]/g,'-')+'.pdf'; await sxGravar(fat, nome, d2.pdfB64); salvo = 'Salvo em FATURAMENTO › '+nome; }
+    catch(er){ const a = document.createElement('a'); a.href='data:application/pdf;base64,'+d2.pdfB64; a.download='DARE ICMS - BOLETO - '+X.ref+'.pdf'; a.click(); salvo = 'Não consegui gravar na pasta ('+(er.message||er)+'); baixei o PDF.'; }
+    X.busy=false; X.status='';
+    X.msg = '✅ DARE gerado: '+d2.valorTotal+' (referência '+d2.referencia+').\nDescrição: '+d2.observacoes+'\n'+salvo+'\n\nConfira o PDF antes de pagar — eu gerei, não paguei.';
+    toast('DARE do ICMS gerado ✓'); await sxiConsultarSilencioso();
+  }catch(err){ X.busy=false; X.msg='⚠ '+(err.message||err); sxiRender(); }
+}
+async function sxiConsultarSilencioso(){ const keep = SXI.msg; await sxiConsultar(); SXI.msg = keep; sxiRender(); }
+document.getElementById('sxIcms').addEventListener('click', ev=>{
+  const b = ev.target.closest('[data-sxi]'); if(!b || !SXI) return; const a = b.dataset.sxi;
+  if(a==='reconsultar') sxiConsultar(); else if(a==='gerar') sxiGerar('gerar'); else if(a==='dare') sxiGerar('dare');
+});
+document.getElementById('btnSxIcms').addEventListener('click', async ()=>{
+  const ref = document.getElementById('sx_ref').value.trim();
+  if(!/^[0-9A-Za-z][0-9A-Za-z\-. \/]{2,20}$/.test(ref)){ sxMsg('Digite a referência do processo (ex: 14313).'); return; }
+  if(!API_URL){ sxMsg('Conecte o Google Sheets (API_URL) primeiro.'); return; }
+  try{
+    sxMsg('Abrindo a pasta Processos…');
+    const root = await Promise.race([fatPegarPasta(SX_FORCA), new Promise((_,rej)=>setTimeout(()=>{ SX_FORCA = true; rej(new Error('O Chrome não abriu a janela da pasta. Clique de novo e escolha a pasta "Processos".')); },30000))]);
+    SX_FORCA = false; FAT_DEADLINE = Date.now()+60000;
+    let pasta = await fatAchaPastaProcesso(root, ref, 0);
+    if(!pasta && /^\d+/.test(ref) && /\D/.test(ref)) pasta = await fatAchaPastaProcesso(root, ref.match(/^\d+/)[0], 0);
+    FAT_DEADLINE = 0;
+    if(!pasta){ sxMsg('Não achei a pasta do processo '+ref+' dentro de "'+root.name+'".'); return; }
+    sxMsg('Pasta achada: "'+pasta.name+'".');
+    await sxiIniciar(pasta, ref, null, '');
+  }catch(e){ if(e && /pasta|picker|activation|Security/i.test(String(e.name)+String(e.message))) SX_FORCA = true; sxMsg('⚠ '+(e&&e.message?e.message:e)); }
 });
 
 /* ============ EXTRAS: ARMAZENAGEM VCP ============ */
