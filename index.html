@@ -5887,7 +5887,7 @@ async function sxGerar(){
     const resp = await fetch(API_URL, {method:'POST', signal:ac.signal, headers:{'Content-Type':'text/plain;charset=utf-8'}, body: JSON.stringify({action:'sicoexDocs', ref, dare: document.getElementById('sx_dare').checked})}).finally(()=>clearTimeout(to));
     const d = await resp.json();
     if(!d.ok){ sxMsg('⚠ '+(d.error||'Erro ao buscar no Sicoex.')); return; }
-    if(!(parseInt(d.versao,10)>=10)){ sxMsg('⚠ O Apps Script está desatualizado. Cole o Code.gs novo e faça Implantar → Gerenciar implantações → lápis → Nova versão.'); return; }
+    if(!(parseInt(d.versao,10)>=10)){ sxMsg('⚠ O Apps Script está DESATUALIZADO (ainda é o código antigo, por isso o erro 404). Cole o Code.gs novo, clique em Implantar → Gerenciar implantações → lápis → Versão: Nova versão → Implantar.'); return; }
     let fat = null; const salvos = [];
     for(const a of d.arquivos){
       let dir = pasta;
@@ -6029,7 +6029,7 @@ async function sxiApi(body, ms){
   try{
     const r = await fetch(API_URL, {method:'POST', signal:ac.signal, headers:{'Content-Type':'text/plain;charset=utf-8'}, body: JSON.stringify(Object.assign({action:'sefazIcms'}, body))});
     const d = await r.json();
-    if(d && d.ok && !(parseInt(d.versao,10)>=14)) return {ok:false, error:'O Apps Script está desatualizado. Cole o Code.gs novo e faça Implantar → Gerenciar implantações → lápis → Nova versão.'};
+    if(!d || !(parseInt(d.versao,10)>=15)) return {ok:false, error:'O Apps Script está desatualizado. Cole o Code.gs novo e faça Implantar → Gerenciar implantações → lápis → Nova versão.'};
     return d;
   }catch(e){ return {ok:false, error: e && e.name==='AbortError' ? 'Demorou demais (a SEFAZ está lenta). Tente de novo.' : (e.message||String(e))}; }
   finally{ clearTimeout(to); }
