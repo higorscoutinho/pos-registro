@@ -6028,13 +6028,14 @@ async function sxiApi(body, ms){
   finally{ clearTimeout(to); }
 }
 async function sxiConsultar(){
-  const X = SXI; X.busy = true; X.msg = ''; sxiRender();
+  const X = SXI; X.busy = true; X.msg = '';
   const e = X.extrato; const t0 = Date.now(); let tm = null, ultimoErro = '';
+  X.status = 'Consultando a SEFAZ… DUIMP '+e.duimp+' · CNPJ '+e.cnpj; sxiRender();
   const MAX = 5;
   try{
     for(let n=1; n<=MAX; n++){
       const info = 'DUIMP '+e.duimp+' · CNPJ '+e.cnpj;
-      tm = setInterval(()=>{ X.status = 'Consultando a SEFAZ… tentativa '+n+'/'+MAX+' · '+Math.round((Date.now()-t0)/1000)+'s · '+info+(ultimoErro?'\n(última resposta: '+ultimoErro+')':''); sxiRender(); }, 1000);
+      tm = setInterval(()=>{ try{ X.status = 'Consultando a SEFAZ… tentativa '+n+'/'+MAX+' · '+Math.round((Date.now()-t0)/1000)+'s · '+info+(ultimoErro?'\n(última resposta: '+ultimoErro+')':''); sxiRender(); }catch(_){} }, 1000);
       const d = await sxiApi({acao:'consulta', duimp:e.duimp, cnpj:e.cnpj, prazoMs:55000}, 120000);
       clearInterval(tm); tm = null;
       if(d.ok){
