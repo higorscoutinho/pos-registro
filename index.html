@@ -5943,15 +5943,22 @@ async function sxiLerExtrato(pasta){
     const f = await h.getFile(); if(!melhor || f.lastModified>melhor.f.lastModified) melhor = {n, h, f};
   }
   if(!melhor) return null;
-  const t = String(await retPdfTexto(await melhor.f.arrayBuffer())).replace(/\s+/g,' ');
+  const t = String(await retPdfTexto(await melhor.f.arrayBuffer()));
+  return sxiParseExtrato(t, melhor.n);
+}
+function sxiParseExtrato(raw, arquivo){
+  const t = String(raw).replace(/[\u00a0\u2007\u202f]/g,' ').replace(/\s+/g,' ');
   const g = (re,i)=>{ const m = t.match(re); return m ? m[i||1] : ''; };
-  const cnpj = g(/CNPJ\s+do\s+importador\s*:?\s*(\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2})/i) || (typeof fatAcharCnpj==='function' ? fatAcharCnpj(t) : '');
-  return {arquivo:melhor.n,
-    duimp: g(/Extrato\s+da\s+Duimp\s+(\d{2}BR\d{10}-\d)/i),
-    cnpj, regime: g(/REG\.?\s*TRIB\.?\s*ICMS[\s.]*:\s*(.+?)\s+TOTAL\s+ICMS/i).trim(),
-    totalIcms: sxiNum(g(/TOTAL\s+ICMS[\s.]*:\s*R\$\s*([\d.]+,\d{2})/i)),
-    exonerado: sxiNum(g(/ICMS\s+EXONERADO[\s.]*:\s*R\$\s*([\d.]+,\d{2})/i)),
-    nref: g(/N\/REF[\s.]*:\s*(\S+)/i)};
+  const val = (...res)=>{ for(const re of res){ const m = t.match(re); if(m) return sxiNum(m[1]); } return 0; };
+  const cnpj = g(/CNPJ\s+do\s+importador\s*:?\s*(\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2})/i) || (typeof fatAcharCnpj==='function' ? fatAcharCnpj(t) : '');
+  const ic = t.search(/TOTAL\s+ICMS/i);
+  return {arquivo,
+    duimp: g(/Extrato\s+da\s+Duimp\s+(\d{2}BR\d{10}-\d)/i) || g(/\b(\d{2}BR\d{10}-\d)\b/),
+    cnpj, regime: (g(/REG\.?\s*TRIB\.?\s*ICMS[\s.:]*(.+?)\s+TOTAL\s+ICMS/i) || g(/(RECOLHIMENTO\s+INTEGRAL)/i) || g(/(REGIME\s+ESPECIAL[^.]{0,40})/i)).trim(),
+    totalIcms: val(/TOTAL\s+ICMS[\s.:]*(?:R\s*\$)?\s*([\d.]+,\d{2})/i, /TOTAL\s+ICMS[^\d]{0,60}([\d.]+,\d{2})/i),
+    exonerado: val(/ICMS\s+EXONERADO[\s.:]*(?:R\s*\$)?\s*([\d.]+,\d{2})/i),
+    trecho: ic>=0 ? t.slice(Math.max(0,ic-20), ic+90) : t.slice(0,120),
+    nref: g(/N\/REF[\s.:]*(\S+)/i)};
 }
 function sxiLerDraft(buf){
   try{
@@ -6051,15 +6058,17 @@ async function sxiConsultar(){
   } finally { if(tm) clearInterval(tm); }
 }
 async function sxiIniciar(pasta, ref, draftBuf, duimpFallback){
-  SXI = {ref, pasta, extrato:null, nossos:null, sefaz:null, busy:true, status:'Lendo o extrato da DUIMP na pasta do processo…', msg:''}; sxiRender();
+  SXI = {ctx:{pasta,ref,draftBuf,duimpFallback}, ref, pasta, extrato:null, nossos:null, sefaz:null, busy:true, status:'Lendo o extrato da DUIMP na pasta do processo…', msg:''}; sxiRender();
   try{
     const e = await sxiLerExtrato(pasta);
     if(!e){ SXI.busy=false; SXI.status=''; SXI.msg='⚠ Não achei o PDF "Extrato-DUIMP…" na pasta do processo. Coloque o extrato da DUIMP na pasta e clique em "Conferir ICMS (SEFAZ)".'; sxiRender(); return; }
     if(!e.duimp && duimpFallback) e.duimp = duimpFallback;
-    if(!e.duimp || !e.cnpj || !e.totalIcms){ SXI.busy=false; SXI.status=''; SXI.msg='⚠ Não consegui ler no extrato ('+e.arquivo+'): '+[!e.duimp&&'nº da DUIMP',!e.cnpj&&'CNPJ do importador',!e.totalIcms&&'TOTAL ICMS'].filter(Boolean).join(', ')+'.'; sxiRender(); return; }
+    if(!e.duimp || !e.cnpj){ SXI.busy=false; SXI.status=''; SXI.msg='⚠ Não consegui ler no extrato ('+e.arquivo+'): '+[!e.duimp&&'nº da DUIMP',!e.cnpj&&'CNPJ do importador'].filter(Boolean).join(', ')+'.'; sxiRender(); return; }
     SXI.extrato = e;
     if(!draftBuf){ try{ for await (const [n,h] of pasta.entries()){ if(h.kind==='file' && /^DRAFT CALCULOS ITENS\.xlsx$/i.test(n)) draftBuf = await (await h.getFile()).arrayBuffer(); } }catch(x){} }
     SXI.nossos = draftBuf ? sxiLerDraft(draftBuf) : null;
+    if(!e.totalIcms && SXI.nossos && SXI.nossos.length){ e.totalIcms = Math.round(SXI.nossos.reduce((a,x)=>a+x.icms,0)*100)/100; e.totalDoDraft = true; }
+    if(!e.totalIcms){ SXI.busy=false; SXI.status=''; SXI.msg='⚠ Não achei o TOTAL ICMS no extrato ('+e.arquivo+') nem o draft para somar. Trecho lido: "'+e.trecho+'"'; sxiRender(); return; }
     await sxiConsultar();
   }catch(err){ SXI.busy=false; SXI.msg='⚠ '+(err.message||err); sxiRender(); }
 }
@@ -6093,7 +6102,7 @@ async function sxiGerar(modo){
 async function sxiConsultarSilencioso(){ const keep = SXI.msg; await sxiConsultar(); SXI.msg = keep; sxiRender(); }
 document.getElementById('sxIcms').addEventListener('click', ev=>{
   const b = ev.target.closest('[data-sxi]'); if(!b || !SXI) return; const a = b.dataset.sxi;
-  if(a==='reconsultar') sxiConsultar(); else if(a==='gerar') sxiGerar('gerar'); else if(a==='dare') sxiGerar('dare');
+  if(a==='reconsultar'){ if(SXI.extrato) sxiConsultar(); else { const c = SXI.ctx; sxiIniciar(c.pasta, c.ref, c.draftBuf, c.duimpFallback); } } else if(a==='gerar') sxiGerar('gerar'); else if(a==='dare') sxiGerar('dare');
 });
 document.getElementById('btnSxIcms').addEventListener('click', async ()=>{
   const ref = document.getElementById('sx_ref').value.trim();
