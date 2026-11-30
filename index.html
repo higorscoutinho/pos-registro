@@ -6028,14 +6028,26 @@ async function sxiApi(body, ms){
   finally{ clearTimeout(to); }
 }
 async function sxiConsultar(){
-  const X = SXI; X.busy = true; X.msg = ''; X.status = 'Consultando a SEFAZ… ela é lenta e pode dar timeout; o app insiste por até ~4 minutos. Não feche esta tela.'; sxiRender();
-  const e = X.extrato;
-  const d = await sxiApi({acao:'consulta', duimp:e.duimp, cnpj:e.cnpj});
-  X.busy = false;
-  if(!d.ok){ X.sefaz = null; X.status = ''; X.msg = '⚠ '+(d.error||'Não consegui consultar a SEFAZ.'); sxiRender(); return; }
-  X.sefaz = d.sefaz; X.status = 'Consulta feita em '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})+' ('+(d.sefaz.tentativas||1)+' tentativa(s)).';
-  X.dif = sxiComparar(d.sefaz.itens||[], X.nossos);
-  sxiRender();
+  const X = SXI; X.busy = true; X.msg = ''; sxiRender();
+  const e = X.extrato; const t0 = Date.now(); let tm = null, ultimoErro = '';
+  const MAX = 5;
+  try{
+    for(let n=1; n<=MAX; n++){
+      const info = 'DUIMP '+e.duimp+' · CNPJ '+e.cnpj;
+      tm = setInterval(()=>{ X.status = 'Consultando a SEFAZ… tentativa '+n+'/'+MAX+' · '+Math.round((Date.now()-t0)/1000)+'s · '+info+(ultimoErro?'\n(última resposta: '+ultimoErro+')':''); sxiRender(); }, 1000);
+      const d = await sxiApi({acao:'consulta', duimp:e.duimp, cnpj:e.cnpj, prazoMs:55000}, 120000);
+      clearInterval(tm); tm = null;
+      if(d.ok){
+        X.busy = false; X.sefaz = d.sefaz; X.status = 'Consulta feita em '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})+' ('+Math.round((Date.now()-t0)/1000)+'s).';
+        X.dif = sxiComparar(d.sefaz.itens||[], X.nossos); sxiRender(); return;
+      }
+      ultimoErro = String(d.error||'sem resposta').slice(0,160);
+      if(d.definitivo || /desatualizado/i.test(ultimoErro)) break;
+    }
+    X.busy = false; X.sefaz = null; X.status = '';
+    X.msg = '⚠ Não consegui consultar a SEFAZ ('+e.duimp+' · CNPJ '+e.cnpj+').\n'+ultimoErro+'\n\nConfira se o CNPJ e a DUIMP acima são os do processo e se a DUIMP já aparece no site da SEFAZ.';
+    sxiRender();
+  } finally { if(tm) clearInterval(tm); }
 }
 async function sxiIniciar(pasta, ref, draftBuf, duimpFallback){
   SXI = {ref, pasta, extrato:null, nossos:null, sefaz:null, busy:true, status:'Lendo o extrato da DUIMP na pasta do processo…', msg:''}; sxiRender();
