@@ -5616,8 +5616,11 @@ function retInterpretaCCT(t){
   let m = x.match(/(?:master|mawb|conhecimento\s+(?:a[eé]reo\s+)?(?:m[aã]e|master))[^0-9]{0,40}(\d{3}[-\s]?\d{8})/i); if(m) out.mawb = m[1].replace(/\s/g,'-').replace(/^(\d{3})(\d{8})$/,'$1-$2');
   { const re = /(?:house|hawb|filhote|conhecimento\s+(?:a[eé]reo\s+)?(?:house|filho))[^A-Za-z0-9]{0,40}([A-Z0-9][A-Z0-9\-]{5,24})/ig; let h; while((h = re.exec(x)) !== null){ if(/\d/.test(h[1]) && !/^(?:MASTER|HOUSE|CONHECIMENTO)$/i.test(h[1])){ out.hawb = h[1]; break; } } }
   if(!out.mawb){ const k = x.match(awb); if(k) out.mawb = k[1]+'-'+k[2]; }
-  m = x.match(/agente\s+de\s+carga[^A-Za-z0-9]{0,20}(?:\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\s*[-–]?\s*)?([A-Z0-9][A-Za-z0-9ÀÁÂÃÇÉÊÍÓÔÕÚàáâãçéêíóôõú&.,'()\/ \-]{3,80}?)(?=\s+(?:CNPJ|CPF|Consignat|Embarcador|Porto|Aeroporto|Recinto|Data|Tipo|Situa|Pa[ií]s|\d{2}\.\d{3}\.)|$)/i);
-  if(m) out.agente = m[1].trim();
+  m = x.match(/Respons[aá]vel\s+pelo\s+arquivo\s+do\s+conhecimento(?:\s+de\s+carga)?\s*:?\s*(?:\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\s*[-–]?\s*)?([A-Z0-9][A-Za-z0-9ÀÁÂÃÇÉÊÍÓÔÕÚàáâãçéêíóôõú&.,'()\/ \-]{3,90}?)(?=\s+(?:Dados|Tipo|Identifica|Data|Situa|RUC|Aeroporto|Porto|\d{2}\/\d{2}\/\d{4})|\s*$)/i);
+  if(m){ out.agente = m[1].replace(/\s+[-–]\s*$/,'').trim(); out.agenteTopo = true; }
+  const topo = x.search(/Dados\s+B[aá]sicos/i); out.topo = x.slice(0, topo>200 ? topo : 1200);
+  if(!out.agente) m = x.match(/agente\s+de\s+carga[^A-Za-z0-9]{0,20}(?:\d{2}\.?\d{3}\.?\d{3}\/?\d{4}-?\d{2}\s*[-–]?\s*)?([A-Z0-9][A-Za-z0-9ÀÁÂÃÇÉÊÍÓÔÕÚàáâãçéêíóôõú&.,'()\/ \-]{3,80}?)(?=\s+(?:CNPJ|CPF|Consignat|Embarcador|Porto|Aeroporto|Recinto|Data|Tipo|Situa|Pa[ií]s|\d{2}\.\d{3}\.)|$)/i);
+  if(m && !out.agente) out.agente = m[1].trim();
   if(/viracopos|campinas|\bvcp\b|sbkp/i.test(x)) out.local = 'VIRACOPOS'; else if(/guarulhos|cumbica|\bgru\b|sbgr/i.test(x)) out.local = 'GUARULHOS';
   out.txt = x.slice(0,30000);
   return out;
@@ -5645,8 +5648,8 @@ function retAplicarCCT(c){
     const ag = retAgentesDoLocal(f.local); let hit = null;
     if(c.agente){ const n = retNorm(c.agente); hit = ag.find(a=>a.agente.split('/').some(p=>{ const q = retNorm(p).trim(); return q && (n.includes(q) || q.includes(n)); })) || null; }
     if(!hit){ for(const [re, alvo] of RET_ALIAS){ if(re.test(c.agente||'') || re.test(c.txt||'')){ hit = ag.find(a=>retNorm(a.agente).includes(retNorm(alvo))) || null; if(hit) break; } } }
-    if(!hit && c.txt){
-      const tx = ' '+retNorm(c.txt)+' '; let melhor = 0;
+    if(!hit && !c.agenteTopo && c.topo){
+      const tx = ' '+retNorm(c.topo)+' '; let melhor = 0;
       ag.forEach(a=>a.agente.split('/').forEach(p=>{ const q = retNorm(p).trim(); if(q.length>=3 && tx.includes(q) && q.length>melhor){ melhor = q.length; hit = a; } }));
     }
     if(hit){
@@ -5676,6 +5679,11 @@ async function retCarregarTudo(){
       const cct = await retLerCCT(pasta);
       if(cct) retAplicarCCT(cct); else f.cctMsg = 'Não achei o CCT / extrato de conhecimento na pasta — preencha o AWB à mão.';
       const achados = await retProcurarPdfs(pasta, 1, []);
+      for(const d of achados){
+        const nn = retNorm(d.nome);
+        const ehFrete = /FRETE\s+INTERNACIONAL/.test(nn) || (/(PAGTO|PGTO|PAGAMENTO|COMPROVANTE)/.test(nn) && /FRETE/.test(nn));
+        if(ehFrete && !/AUTORIZA/.test(nn) && !RET.files.some(x=>x.nome===d.nome)){ const file = await d.handle.getFile(); RET.files.push({nome:d.nome, bytes:new Uint8Array(await file.arrayBuffer()), inc:true, tipo:'frete', fonte:'pasta do processo'}); }
+      }
       for(const d of achados){ if(/desconsolid/i.test(d.nome) && !/autoriza/i.test(d.nome)){ const file = await d.handle.getFile(); RET.files.push({nome:d.nome, bytes:new Uint8Array(await file.arrayBuffer()), inc:true, tipo:'descon', fonte:'pasta do processo'}); } }
     }
   }catch(e){ f.pastaMsg = (e&&e.name==='AbortError') ? 'Seleção de pasta cancelada.' : 'Não consegui ler a pasta: '+((e&&e.message)||e); }
