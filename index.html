@@ -6001,6 +6001,7 @@ function sxiRender(){
     const nosso = integral ? e.totalIcms : (e.totalIcms + e.exonerado);
     const diff = Math.round((s.icmsCalculado - nosso)*100)/100;
     const dentro = Math.abs(diff) <= SXI_TOL;
+    const auto = integral || dentro;
     h += '<table style="font-size:13px;margin:8px 0;border-collapse:collapse;">'
       +'<tr><td style="padding:2px 14px 2px 0;opacity:.7;">DUIMP</td><td>'+esc(e.duimp)+' · CNPJ '+esc(e.cnpj)+'</td></tr>'
       +'<tr><td style="padding:2px 14px 2px 0;opacity:.7;">Regime (extrato)</td><td><b>'+esc(e.regime||'?')+'</b>'+(integral?'':' — exonerado '+sxiBR(e.exonerado))+'</td></tr>'
@@ -6016,14 +6017,13 @@ function sxiRender(){
     } else if(X.dif) h += '<div style="font-size:13px;margin:6px 0;color:#4ADE80;">✓ Todos os itens batem com o draft de cálculos.</div>';
     else h += '<div style="font-size:12.5px;opacity:.75;margin:6px 0;">(Não consegui ler o DRAFT CALCULOS ITENS.xlsx para comparar item a item.)</div>';
     h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">';
-    const podeGerar = integral && s.semDeclaracao && !X.busy;
-    if(integral && s.semDeclaracao){
+    if(auto && s.semDeclaracao){
       h += '<button class="btn '+(dentro?'btn-gold':'')+'" data-sxi="gerar" '+(X.busy?'disabled':'')+'>'+(dentro?'✅ Gerar DARE ('+sxiBR(s.icmsCalculado)+')':'Pagar o valor da SEFAZ ('+sxiBR(s.icmsCalculado)+')')+'</button>';
       if(!dentro) h += '<button class="btn" disabled title="Ainda não automatizado: para o nosso valor, edite a alíquota do item no site da SEFAZ.">Nosso valor ('+sxiBR(nosso)+') — ainda manual</button>';
-    } else if(integral && !s.semDeclaracao && s.declarado>0 && (s.declarado-s.recolhidoCompensado)>0.005){
+    } else if(auto && !s.semDeclaracao && s.declarado>0 && (s.declarado-s.recolhidoCompensado)>0.005){
       h += '<button class="btn btn-gold" data-sxi="dare" '+(X.busy?'disabled':'')+'>Emitir só o DARE ('+sxiBR(s.declarado-s.recolhidoCompensado)+')</button>';
-    } else if(!integral){
-      h += '<div style="font-size:13px;color:#F59E0B;">⚠ Regime especial: eu <b>não gero automático</b> ainda. Confira os valores acima e faça a declaração no site.</div>';
+    } else if(!auto){
+      h += '<div style="font-size:13px;color:#F59E0B;">⚠ Regime especial com valor da SEFAZ diferente do nosso ('+sxiBR(Math.abs(diff))+'). Só gero automático quando bate (até R$ '+SXI_TOL+'). Confira os itens acima.</div>';
     }
     h += '<button class="btn btn-ghost" data-sxi="reconsultar" '+(X.busy?'disabled':'')+'>🔄 Consultar de novo</button></div>';
   } else if(!X.busy) {
